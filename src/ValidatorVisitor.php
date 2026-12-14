@@ -25,6 +25,10 @@
          * @var PHPSandbox
          */
         protected PHPSandbox $sandbox;
+        /** The current nesting depth inside a user-defined type
+         * @var int
+         */
+        protected int $classLikeDepth = 0;
         /** ValidatorVisitor class constructor
          *
          * This constructor takes a passed PHPSandbox instance to check against for validating sandboxed code.
@@ -33,6 +37,11 @@
          */
         public function __construct(PHPSandbox $sandbox){
             $this->sandbox = $sandbox;
+        }
+        public function enterNode(Node $node){
+            if($node instanceof Node\Stmt\ClassLike){
+                $this->classLikeDepth++;
+            }
         }
         /** Examine the current PhpParser_Node node against the PHPSandbox configuration for validating sandboxed code
          *
@@ -43,6 +52,9 @@
          * @return  Node|bool|null        Return rewritten node, false if node must be removed, or null if no changes to the node are made
          */
         public function leaveNode(Node $node){
+            if($node instanceof Node\Stmt\ClassLike){
+                $this->classLikeDepth--;
+            }
             if($node instanceof Node\Arg && $this->sandbox->sandbox_strings){
                 return new Node\Expr\FuncCall(new Node\Name\FullyQualified(($node->value instanceof Node\Expr\Variable) ? 'PHPSandbox\\wrapByRef' : 'PHPSandbox\\wrap'), [$node, new Node\Expr\StaticCall(new Node\Name\FullyQualified("PHPSandbox\\PHPSandbox"), 'getSandbox', [new Node\Arg(new Node\Scalar\String_($this->sandbox->name))])], $node->getAttributes());
             } else if($node instanceof Node\Stmt\InlineHTML){
@@ -98,6 +110,17 @@
                         $node,
                         new Node\Expr\ConstFetch(new Node\Name('null'))
                     );
+                }
+            } else if($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall){
+                if($node->name instanceof Node\Identifier){
+                    $name = $node->name->toString();
+                } else if($node->name instanceof Node\Scalar\String_){
+                    $name = $node->name->value;
+                } else {
+                    $this->sandbox->validationError('Sandboxed code attempted a dynamically-named method call!', Error::SANDBOX_ACCESS_ERROR, $node);
+                }
+                if(strtolower($name) === 'call_func'){
+                    $this->sandbox->validationError('Sandboxed code attempted to access the PHPSandbox function dispatcher!', Error::SANDBOX_ACCESS_ERROR, $node, $name);
                 }
             } else if($node instanceof Node\Stmt\Function_){
                 if(!$this->sandbox->allow_functions){
@@ -280,7 +303,8 @@
                 /**
                  * @var Node\Name    $class
                  */
-                if(!$this->sandbox->checkClass($class->toString())){
+                $relativeScope = in_array(strtolower($class->toString()), ['self', 'static', 'parent'], true);
+                if(!($relativeScope && $this->classLikeDepth > 0) && !$this->sandbox->checkClass($class->toString())){
                     $this->sandbox->validationError('Class constant failed custom validation!', Error::VALID_CLASS_ERROR, $node, $class->toString());
                 }
                 return $node;
