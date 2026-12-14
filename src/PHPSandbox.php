@@ -2520,6 +2520,9 @@
             $arguments = func_get_args();
             $name = array_shift($arguments);
             $original_name = $name;
+            if(!$this->checkFunc($name)){
+                $this->validationError('Function failed custom validation!', Error::VALID_FUNC_ERROR, null, $original_name);
+            }
             $name = $this->normalizeFunc($name);
             foreach($arguments as &$argument){
                 if($argument instanceof SandboxedString){
@@ -6275,12 +6278,12 @@
          * @return  bool        Returns true if class is valid
          */
         public function checkClass(string $name, bool $extends = false) : bool {
-            if(!$this->validate_classes){
-                return true;
-            }
             $original_name = $name;
             if($name instanceof SandboxedString){
                 $name = strval($name);
+            }
+            if($this->isSandboxClassReference($name)){
+                $this->validationError('Sandboxed code attempted to access the PHPSandbox class!', Error::SANDBOX_ACCESS_ERROR, null, $original_name);
             }
             $action = $extends ? 'extend' : 'call';
             if(!$name){
@@ -6288,6 +6291,9 @@
             }
             $name = $this->normalizeClass($name);
             if($name == 'self' || $name == 'static' || $name == 'parent'){
+                $this->validationError('Sandboxed code attempted to access a relative class scope!', Error::SANDBOX_ACCESS_ERROR, null, $original_name);
+            }
+            if(!$this->validate_classes){
                 return true;
             }
             if(is_callable($this->validation['class'])){
@@ -6495,12 +6501,15 @@
          * @return  bool        Returns true if type is valid
          */
         public function checkType(string $name) : bool {
-            if(!$this->validate_types){
-                return true;
-            }
             $original_name = $name;
             if($name instanceof SandboxedString){
                 $name = strval($name);
+            }
+            if($this->isSandboxClassReference($name)){
+                $this->validationError('Sandboxed code attempted to access the PHPSandbox class!', Error::SANDBOX_ACCESS_ERROR, null, $original_name);
+            }
+            if(!$this->validate_types){
+                return true;
             }
             if(!$name){
                 $this->validationError('Sandboxed code attempted to call unnamed type!', Error::VALID_TYPE_ERROR, null, '');
@@ -6523,6 +6532,27 @@
                 }
             }
             return true;
+        }
+
+        /** Check whether a class name refers to the sandbox implementation.
+         *
+         * @param   string  $name   String of the class name to check
+         *
+         * @return  bool    Returns true if the name refers to the sandbox implementation
+         */
+        public function isSandboxClassReference(string $name) : bool {
+            $name = strtolower(ltrim($name, '\\'));
+            if(in_array($name, ['phpsandbox', 'phpsandbox\\phpsandbox'], true)){
+                return true;
+            }
+            foreach($this->definitions['aliases'] as $alias){
+                if(isset($alias['original'], $alias['alias']) && is_string($alias['alias']) &&
+                    strtolower(ltrim($alias['original'], '\\')) === 'phpsandbox\\phpsandbox' &&
+                    strtolower($alias['alias']) === $name){
+                    return true;
+                }
+            }
+            return false;
         }
 
         /** Prepare defined variables for execution
@@ -6939,7 +6969,7 @@
                 ($skip_validation ? $code : $this->prepared_code) .
                 $this->appended_code .
                 "\r\n" . '};' .
-                "\r\n" . 'if(method_exists($closure, "bindTo")){ $closure = $closure->bindTo(null); }' .
+                "\r\n" . 'if(method_exists($closure, "bindTo")){ $closure = $closure->bindTo(null, null); }' .
                 "\r\n" . 'return $closure();';
 
             usleep(1); //guarantee at least some time passes
